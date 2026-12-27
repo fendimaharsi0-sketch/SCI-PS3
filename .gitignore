@@ -1,0 +1,34 @@
+# ROMs & game assets (never commit copyrighted ROMs)
+*.zip
+sci.zip
+*.rom
+
+# Build outputs
+build/
+*.elf
+*.self
+*.pkg
+*.o
+*.d
+*.exe
+*.vpo
+*.fpo
+*.fp40
+
+# Runtime logs, save states & DIP configs
+*.log
+*.bin
+state_*.bin
+dipsw.bin
+
+# Host verification outputs
+verify_*.bmp
+verify_*.png
+
+# Stray/OS files & local AI agent notes
+.DS_Store
+Thumbs.db
+*:
+
+AGENTS.md
+HANDOFF.md

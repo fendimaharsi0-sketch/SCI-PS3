@@ -1,0 +1,21 @@
+/* Fast vertex program for Lite CRT shaders (ported from another_pcsx_rearmed_for_ps3).
+ * Computes texel size and clamped vertical bounds once per vertex (no matrix attribs). */
+void main(float2 pos : POSITION,
+          float2 uv : TEXCOORD0,
+          float2 native : TEXCOORD1,
+          float4 uv_info : TEXCOORD2,
+          out float4 oPos : POSITION,
+          out float2 oUv : TEXCOORD0,
+          out float2 oNative : TEXCOORD1,
+          out float4 oUvInfo : TEXCOORD2,
+          out float4 oPxVBounds : TEXCOORD3)
+{
+    float2 px = 1.0f / uv_info.xy;
+    float vmin = 0.5f * px.y;
+    float vmax = max(vmin, uv_info.w - 0.5f * px.y);
+    oPos = float4(pos, 0.0f, 1.0f);
+    oUv = uv;
+    oNative = native;
+    oUvInfo = uv_info; /* (tex_w, tex_h, span_u, span_v) */
+    oPxVBounds = float4(px.x, px.y, vmin, vmax);
+}

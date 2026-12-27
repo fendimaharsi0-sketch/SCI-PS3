@@ -1,0 +1,74 @@
+/* Lite CRT picture filters with beam effect (ported from another_pcsx_rearmed_for_ps3
+ * post.fcg POST=7/8 zfast-beam method, tuned without identity 3x3 colour matrix):
+ *   POST=1 : CRT-Curve Lite (sharp X/Y + linear sinusoidal beam + grille + curvature)
+ *   POST=2 : CRT-Flat Lite  (sharp X/Y + linear sinusoidal beam + grille)
+ *   POST=3 : Scanline Lite  (sharp X/Y + linear sinusoidal beam, no grille)
+ *
+ * All math stays in float (R-regs only) because cgc fp40 + cgcomp does not track
+ * hardware R_n <-> H_{2n}/H_{2n+1} register aliasing on RSX. */
+#ifndef POST
+#define POST 1
+#endif
+
+#if POST == 1 || POST == 2
+/* Aperture grille: screen columns sit at 1/6, 3/6, 5/6 mod 1 (wpos.x = n + 0.5). */
+float3 crt_mask(float wx)
+{
+    float t = frac(wx * (1.0f / 3.0f));
+    float3 hit = (float3)(abs(t - float3(1.0f / 6.0f, 0.5f, 5.0f / 6.0f)) < (float3)(1.0f / 6.0f));
+    return hit * 0.3f + 0.7f;
+}
+#endif
+
+float3 fast_sqrt01(float3 x)
+{
+    float3 c = saturate(x);
+    return c * rsqrt(max(c, (float3)1.0e-5f));
+}
+
+float4 main(float2 uv : TEXCOORD0,
+            float2 pic : TEXCOORD1,
+            float4 uv_info : TEXCOORD2,
+            float4 px_vb : TEXCOORD3,
+            float4 wpos : WPOS,
+            uniform sampler2D tex) : COLOR
+{
+    float edge = 1.0f;
+    float2 inv_px = uv_info.xy;
+    float2 span = uv_info.zw;
+    float2 px = px_vb.xy;
+    float v_min = px_vb.z;
+    float v_max = px_vb.w;
+
+#if POST == 1
+    float2 c = pic * 2.0f - 1.0f;
+    float2 w = c * (1.0f + c.yx * c.yx * float2(0.03f, 0.0225f));
+    float2 wc = clamp(w, -1.0f, 1.0f);
+    uv += (wc - c) * 0.5f * span;
+    float2 w2 = saturate(w * w);
+    float corner = (1.0f - (1.0f - w2.x) * (1.0f - w2.y)) * 1.002f;
+    edge = saturate((1.0f - corner) * 240.0f);
+#endif
+
+    float2 p = uv * inv_px;
+    float cx = floor(p.x - 0.5f) + 0.5f;
+    float fx = p.x - cx;
+    fx = fx * fx * (3.0f - 2.0f * fx);
+    float cy = floor(p.y - 0.5f) + 0.5f;
+    float fy = p.y - cy;
+    fy = fy * fy * (3.0f - 2.0f * fy);
+    fy *= fy * fy;
+    float3 col = tex2D(tex, float2((cx + fx) * px.x,
+                                   clamp((cy + fy) * px.y, v_min, v_max))).rgb;
+    float3 lin = col * col;
+    float luma_beam = max(lin.r, max(lin.g, lin.b));
+    float eff_scan = 0.4f * saturate(1.0f - luma_beam * 0.4f);
+    lin *= eff_scan * sin((p.y - 0.25f) * 6.2831853f) + (1.0f - eff_scan);
+
+#if POST == 3
+    float3 o = fast_sqrt01(lin * 1.38f);
+#else
+    float3 o = fast_sqrt01(lin * crt_mask(wpos.x) * 1.94f);
+#endif
+    return float4(saturate(o * edge), 1.0f);
+}

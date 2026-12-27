@@ -1,0 +1,8 @@
+void main(
+    float2 inTex : TEXCOORD0,
+    uniform sampler2D tex : TEXUNIT0,
+    out float4 outColor : COLOR
+)
+{
+    outColor = tex2D(tex, inTex);
+}

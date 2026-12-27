@@ -1,0 +1,10 @@
+void main(
+    float2 inPos : POSITION,
+    float2 inTex : TEXCOORD0,
+    out float4 outPos : POSITION,
+    out float2 outTex : TEXCOORD0
+)
+{
+    outPos = float4(inPos, 0.0, 1.0);
+    outTex = inTex;
+}
