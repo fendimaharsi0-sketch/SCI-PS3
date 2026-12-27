@@ -1,5 +1,7 @@
 # SCI-PS3
 
+![SCI-PS3 collage](sci-ps3-collage.png)
+
 Dedicated standalone emulator for **Special Criminal Investigation** (Taito Z, 1989) built natively for **PlayStation 3** (`PSL1GHT` + `RSX` + `Cell PPU`).
 
 - **Title ID:** `SCI000001`
