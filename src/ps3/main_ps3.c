@@ -42,6 +42,7 @@ static void *g_host_mem = NULL;
 static u32 g_disp_w = 1280;
 static u32 g_disp_h = 720;
 static u32 g_disp_pitch = 0;
+static u8  g_disp_aspect = VIDEO_ASPECT_16_9;
 static void *g_disp_buf[MAX_BUFFERS];
 static u32 g_disp_off[MAX_BUFFERS];
 static void *g_depth_buf = NULL;
@@ -306,7 +307,7 @@ static void set_render_target(int idx) {
     sf.colorLocation[3] = GCM_LOCATION_RSX;
     sf.colorOffset[3]   = g_disp_off[idx];
     sf.colorPitch[3]    = 64;
-    sf.depthFormat      = GCM_SURFACE_ZETA_Z16;
+    sf.depthFormat      = GCM_SURFACE_ZETA_Z24S8;
     sf.depthLocation    = GCM_LOCATION_RSX;
     sf.depthOffset      = g_depth_off;
     sf.depthPitch       = g_depth_pitch;
@@ -436,14 +437,15 @@ static int init_rsx(void) {
     if (videoGetResolution(state.displayMode.resolution, &res) != 0) return -4;
     g_disp_w = res.width;
     g_disp_h = res.height;
-    g_disp_pitch = g_disp_w * 4;
+    g_disp_pitch = (g_disp_w * 4U + 63U) & ~63U;
+    g_disp_aspect = state.displayMode.aspect;
     snprintf(g_res_str, sizeof(g_res_str), "%ux%u", (unsigned)g_disp_w, (unsigned)g_disp_h);
 
     memset(&vconfig, 0, sizeof(vconfig));
     vconfig.resolution = state.displayMode.resolution;
     vconfig.format = VIDEO_BUFFER_FORMAT_XRGB;
     vconfig.pitch = g_disp_pitch;
-    vconfig.aspect = VIDEO_ASPECT_AUTO;
+    vconfig.aspect = g_disp_aspect;
     {
         s32 vrc = videoConfigure(0, &vconfig, NULL, 1);
         if (vrc != 0) {
@@ -471,8 +473,10 @@ static int init_rsx(void) {
         }
     }
 
-    /* Allocate valid Z16 depth buffer in RSX VRAM (never leave depthOffset=0!) */
-    g_depth_pitch = g_disp_w * 2;
+    /* Allocate valid Z24S8 depth buffer in RSX VRAM (never leave depthOffset=0!
+     * Z16 pitch at 720x480 is 1440 bytes which is NOT 64-byte aligned and hangs NV40 PGRAPH;
+     * Z24S8 uses g_disp_pitch which is always 64-byte aligned: 2880/5120/7680). */
+    g_depth_pitch = g_disp_pitch;
     g_depth_buf = rsxMemalign(64, g_depth_pitch * g_disp_h);
     if (!g_depth_buf) return -8;
     rsxAddressToOffset(g_depth_buf, &g_depth_off);
@@ -507,7 +511,7 @@ static int init_rsx(void) {
     rsxSetCullFaceEnable(g_ctx, GCM_FALSE);
     rsxSetBlendEnable(g_ctx, GCM_FALSE);
     rsxSetClearColor(g_ctx, 0xFF000000U);
-    rsxSetClearDepthStencil(g_ctx, 0xFFFF);
+    rsxSetClearDepthStencil(g_ctx, 0xFFFFFF00U);
 
     wait_ref(2, "post_state");
 
@@ -531,8 +535,12 @@ static int init_rsx(void) {
     g_cur_buf = 1;
 
     sci_sub_set_state(SCI_SUB_RENDERER, SCI_STATE_RUNNING, g_res_str);
-    LOG_INFO(SCI_SUB_RENDERER, "RSX ready: %s (TransferScale + CRT=%s, L3=filter)",
-             g_res_str, g_crt_ok ? "OK" : "OFF");
+    LOG_INFO(SCI_SUB_RENDERER, "RSX ready: %s aspect=%s pitch=%u dpitch=%u (TransferScale + CRT=%s, L3=filter)",
+             g_res_str,
+             (g_disp_aspect == VIDEO_ASPECT_4_3) ? "4:3" :
+             (g_disp_aspect == VIDEO_ASPECT_16_9) ? "16:9" : "AUTO",
+             (unsigned)g_disp_pitch, (unsigned)g_depth_pitch,
+             g_crt_ok ? "OK" : "OFF");
     return 0;
 }
 
@@ -604,7 +612,15 @@ static void rsx_present_frame(const u32 *fb_320x240) {
     s32 out_x, out_y;
     static int logged_rect = 0;
 
-    if (g_disp_w * 3 > g_disp_h * 4) {
+    if (g_disp_aspect == VIDEO_ASPECT_4_3) {
+        /* Real 4:3 TV/CRT (incl. 720x480 / 720x576 non-square pixels): fill screen */
+        out_w = g_disp_w;
+        out_h = g_disp_h;
+    } else if (g_disp_aspect == VIDEO_ASPECT_16_9) {
+        /* 4:3 arcade inside 16:9 display (incl. anamorphic 480/576 16:9) */
+        out_h = g_disp_h;
+        out_w = (g_disp_w * 3) / 4;
+    } else if (g_disp_w * 3 > g_disp_h * 4) {
         out_h = g_disp_h;
         out_w = (g_disp_h * 4) / 3;
     } else {
