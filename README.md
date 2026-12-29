@@ -28,6 +28,12 @@ Dedicated standalone emulator for **Special Criminal Investigation** (Taito Z, 1
   7. `EXIT GAME`
 - Toggleable in-game debug overlay (`R3`: `OFF -> PERF -> LOG`) and persistent runtime log (`/dev_hdd0/game/SCI000001/USRDIR/sci_runtime.log`)
 
+## Screenshots
+
+![SCI-PS3 true 16:9 widescreen](sci-ps3-wide-collage.png)
+
+*True 16:9 Widescreen mode (426×240 wider POV) — stages 1–5 and briefing screen.*
+
 ## Controls (DualShock 3)
 
 | Button | Action |
