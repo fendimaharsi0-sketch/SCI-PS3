@@ -6,7 +6,7 @@ Dedicated standalone emulator for **Special Criminal Investigation** (Taito Z, 1
 
 - **Title ID:** `SCI000001`
 - **Content ID:** `UP0001-SCI000001_00-0000000000000001`
-- **Performance:** Locked **59.9–60.0 FPS @ 1080p** on real PS3 hardware (including Lite CRT beam shaders)
+- **Performance:** Locked **59.8–60.0 FPS** across **480i/480p (4:3 CRT)**, **720p**, and **1080p** on real PS3 hardware (including fullscreen `16:9 WIDE` + Lite CRT beam shaders)
 
 > **Note:** This repository does **not** include any copyrighted arcade ROMs. Provide your own legally obtained `sci.zip` set.
 
@@ -15,15 +15,17 @@ Dedicated standalone emulator for **Special Criminal Investigation** (Taito Z, 1
 - Dual **M68000** (`FAME` core, 12 MHz) + **Z80** (`CZ80` core, 4 MHz)
 - **YM2610** FM + ADPCM-A/B + **SSG** (`MAME 0.135` derived) with exact 4-channel `taito_z` stereo pan matrix and +10.9 dB soft-knee audio normalization
 - **TC0100SCN** (BG/FG + dynamic 2bpp TX), **TC0150ROD** (dual road layers), **TC0140SYT**, **TC0220IOC**, and zoomed 16x8 sprite renderer (`pdrawgfx` occlusion)
-- Hardware-scaled 4:3 presentation on PS3 (`rsxSetTransferScaleSurface` + **Lite CRT beam** `fp40` shaders)
+- Hardware-scaled RSX presentation on PS3 (`rsxSetTransferScaleSurface` + resolution-independent **Lite CRT beam** `fp40` shaders) with full support for **480i/480p (real 4:3 CRT)**, **720p**, and **1080p** (`Z24S8` 64-byte aligned pitch)
+- **True 16:9 Widescreen (`426x240` wider POV):** non-stretched expansion of `TC0100SCN` (BG/FG/TX), `TC0150ROD` dual road layers, and roadside sprites (`+53 px` left/right, `HUD` stays in the 4:3 safe area), toggleable live with automatic buffer clear *(letterboxed automatically on real 4:3 CRTs)*
 - **5 Video Filters** (`L3` or Quick Menu): `NEAREST`, `BILINEAR`, `SCANLINE`, `CRT-FLAT`, `CRT-CURVE`
 - **Quick Menu (`Select + Start`):**
   1. `LOAD STATE` (5 slots)
-  2. `SAVE STATE` (5 slots, pointer-free full live `YM2610` snapshot, bit-exact audio/video/CPU)
-  3. `VIDEO FILTER` (with live preview)
-  4. `DIP SWITCHES` (persistent `dipsw.bin`, including `SERVICE MODE`, difficulty, timer, turbos, steering radius, siren volume)
-  5. `RESTART GAME`
-  6. `EXIT GAME`
+  2. `SAVE STATE` (5 slots, pointer-free full live `YM2610` snapshot, bit-exact audio/video/CPU, compatible across `4:3` & `16:9 WIDE`)
+  3. `VIDEO FILTER` (live preview)
+  4. `ASPECT RATIO` (`4:3` / `16:9 WIDE` true widescreen, live preview)
+  5. `DIP SWITCHES` (persistent `dipsw.bin`, including `SERVICE MODE`, difficulty, timer, turbos, steering radius, siren volume)
+  6. `RESTART GAME`
+  7. `EXIT GAME`
 - Toggleable in-game debug overlay (`R3`: `OFF -> PERF -> LOG`) and persistent runtime log (`/dev_hdd0/game/SCI000001/USRDIR/sci_runtime.log`)
 
 ## Controls (DualShock 3)
