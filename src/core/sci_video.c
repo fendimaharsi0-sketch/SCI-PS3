@@ -293,7 +293,7 @@ void sci_spriteframe_w(sci_video_t *v, uint16_t data) {
 
 /* ---- TC0100SCN rendering ---- */
 
-static void draw_scn_bg_layer(sci_video_t *v, int is_fg, int opaque, uint8_t prio_bit) {
+static void draw_scn_bg_layer(sci_video_t *v, int is_fg, int opaque, uint8_t prio_bit, int sw, int x_pad) {
     int dbl = v->dblwidth;
     const uint16_t *tmap = v->scn_ram + (is_fg ? 0x4000 : 0x0000);
     const uint16_t *row_scroll = v->scn_ram + (dbl ? (is_fg ? 0x8200 : 0x8000) : (is_fg ? 0x6200 : 0x6000));
@@ -313,10 +313,10 @@ static void draw_scn_bg_layer(sci_video_t *v, int is_fg, int opaque, uint8_t pri
 
     for (y = SCI_VIS_MIN_Y; y <= SCI_VIS_MAX_Y; y++) {
         int rs = (int16_t)row_scroll[(y - dy) & 0xff];
-        int sx0 = base_sx - rs - dx;
+        int sx0 = base_sx - rs - dx - x_pad;
         int sy0 = flip ? (256 - base_sy + dy - y) : (base_sy - dy + y);
-        uint16_t *dst_fb = v->fb_idx + y * SCI_SCREEN_W;
-        uint8_t *dst_pr = v->prio + y * SCI_SCREEN_W;
+        uint16_t *dst_fb = v->fb_idx + y * sw;
+        uint8_t *dst_pr = v->prio + y * sw;
         int x = 0;
 
         if (!is_fg) {
@@ -326,7 +326,7 @@ static void draw_scn_bg_layer(sci_video_t *v, int is_fg, int opaque, uint8_t pri
             const uint16_t *tmap_row = tmap + ((ty >> 3) * w_tiles) * 2;
             int tx = sx0 & w_mask;
 
-            while (x < SCI_SCREEN_W) {
+            while (x < sw) {
                 int tcol = tx >> 3;
                 int tx_sub = tx & 7;
                 int run = 8 - tx_sub;
@@ -336,7 +336,7 @@ static void draw_scn_bg_layer(sci_video_t *v, int is_fg, int opaque, uint8_t pri
                 const uint8_t *tile_row;
                 int i;
 
-                if (run > SCI_SCREEN_W - x) run = SCI_SCREEN_W - x;
+                if (run > sw - x) run = sw - x;
 
                 attr = tmap_row[tcol * 2];
                 code = tmap_row[tcol * 2 + 1];
@@ -400,7 +400,7 @@ static void draw_scn_bg_layer(sci_video_t *v, int is_fg, int opaque, uint8_t pri
         } else {
             int tx = sx0 & w_mask;
 
-            while (x < SCI_SCREEN_W) {
+            while (x < sw) {
                 int tcol = tx >> 3;
                 int tx_sub = tx & 7;
                 int run = 8 - tx_sub;
@@ -413,7 +413,7 @@ static void draw_scn_bg_layer(sci_video_t *v, int is_fg, int opaque, uint8_t pri
                 const uint8_t *tile_row;
                 int i;
 
-                if (run > SCI_SCREEN_W - x) run = SCI_SCREEN_W - x;
+                if (run > sw - x) run = sw - x;
 
                 attr = tmap[tile_idx * 2];
                 code = tmap[tile_idx * 2 + 1];
@@ -479,14 +479,14 @@ static void draw_scn_bg_layer(sci_video_t *v, int is_fg, int opaque, uint8_t pri
     }
 }
 
-static void draw_scn_tx_layer(sci_video_t *v, uint8_t prio_bit) {
+static void draw_scn_tx_layer(sci_video_t *v, uint8_t prio_bit, int sw, int x_pad) {
     int dbl = v->dblwidth;
     const uint16_t *tmap = v->scn_ram + (dbl ? 0x9000 : 0x2000);
     int w_tiles = dbl ? 128 : 64;
     int h_tiles = dbl ? 32 : 64;
     int w_mask = (w_tiles * 8) - 1;
     int h_mask = (h_tiles * 8) - 1;
-    int base_sx = -(int16_t)v->scn_ctrl[2] + 16;
+    int base_sx = -(int16_t)v->scn_ctrl[2] + 16 - x_pad;
     int base_sy = -(int16_t)v->scn_ctrl[5] - 8;
     int y, i;
 
@@ -499,18 +499,18 @@ static void draw_scn_tx_layer(sci_video_t *v, uint8_t prio_bit) {
         int ty_row = ty & 7;
         int ty_row_flip = 7 - ty_row;
         const uint16_t *tmap_row = tmap + (ty >> 3) * w_tiles;
-        uint16_t *dst_fb = v->fb_idx + y * SCI_SCREEN_W;
-        uint8_t *dst_pr = v->prio + y * SCI_SCREEN_W;
+        uint16_t *dst_fb = v->fb_idx + y * sw;
+        uint8_t *dst_pr = v->prio + y * sw;
         int x = 0;
         int tx = base_sx & w_mask;
 
-        while (x < SCI_SCREEN_W) {
+        while (x < sw) {
             int tcol = tx >> 3;
             int tx_sub = tx & 7;
             int run = 8 - tx_sub;
             uint16_t attr = tmap_row[tcol];
             uint32_t code = attr & 0xff;
-            if (run > SCI_SCREEN_W - x) run = SCI_SCREEN_W - x;
+            if (run > sw - x) run = sw - x;
 
             if (code != 0) {
                 uint16_t color = (uint16_t)(((attr >> 6) & 0xfc) << 2);
@@ -558,13 +558,12 @@ static inline uint16_t road_gfx_word(const uint8_t *gfx3_bytes, uint32_t word_id
 }
 
 static void draw_tc0150rod(sci_video_t *v, int y_offs, int palette_offs,
-                           int type, int road_trans, uint8_t low_prio, uint8_t high_prio) {
+                           int type, int road_trans, uint8_t low_prio, uint8_t high_prio,
+                           int sw, int x_pad) {
     const uint8_t *gfx3_bytes = (const uint8_t *)v->road_gfx;
-    const int x_offs = 0xa7;
-    const int sw = SCI_SCREEN_W;
-    uint16_t scanline[SCI_SCREEN_W];
-    uint16_t roada_line[SCI_SCREEN_W];
-    uint16_t roadb_line[SCI_SCREEN_W];
+    const int x_offs = 0xa7 - x_pad;
+    uint16_t roada_line[SCI_MAX_W];
+    uint16_t roadb_line[SCI_MAX_W];
     int road_ctrl = v->rod_ram[0xfff];
     int road_a_addr = y_offs * 4 + ((road_ctrl & 0x0300) << 2);
     int road_b_addr = y_offs * 4 + ((road_ctrl & 0x0c00) << 0);
@@ -748,8 +747,8 @@ static void draw_tc0150rod(sci_video_t *v, int y_offs, int palette_offs,
         }
 
         if (line_drawn) {
-            uint16_t *dst_fb = v->fb_idx + y * SCI_SCREEN_W;
-            uint8_t *dst_pr = v->prio + y * SCI_SCREEN_W;
+            uint16_t *dst_fb = v->fb_idx + y * sw;
+            uint8_t *dst_pr = v->prio + y * sw;
             uint8_t line_pri = (y > prio_switch_y) ? high_prio : low_prio;
             for (i = 0; i < sw; i++) {
                 uint16_t ra = roada_line[i];
@@ -774,7 +773,7 @@ static void draw_tc0150rod(sci_video_t *v, int y_offs, int palette_offs,
 
 static void draw_sprite_chunk(sci_video_t *v, uint32_t code, int color_base,
                               int flipx, int flipy, int sx, int sy,
-                              int dst_w, int dst_h, uint8_t pri_lim) {
+                              int dst_w, int dst_h, uint8_t pri_lim, int sw) {
     const uint8_t *tile;
     const uint8_t *sx_tbl, *sy_tbl;
     int dy0, dy1, dx0, dx1, dy, dx;
@@ -786,7 +785,7 @@ static void draw_sprite_chunk(sci_video_t *v, uint32_t code, int color_base,
     if (dy0 >= dy1) return;
 
     dx0 = (sx < 0) ? -sx : 0;
-    dx1 = (sx + dst_w > SCI_SCREEN_W) ? (SCI_SCREEN_W - sx) : dst_w;
+    dx1 = (sx + dst_w > sw) ? (sw - sx) : dst_w;
     if (dx0 >= dx1) return;
 
     tile = v->obj_gfx + (code << 7);
@@ -805,8 +804,8 @@ static void draw_sprite_chunk(sci_video_t *v, uint32_t code, int color_base,
         memcpy(m, trow, 16);
         if ((m[0] | m[1] | m[2] | m[3]) == 0) continue; /* skip empty sprite row */
 
-        dst_fb = v->fb_idx + y * SCI_SCREEN_W + sx;
-        dst_pr = v->prio + y * SCI_SCREEN_W + sx;
+        dst_fb = v->fb_idx + y * sw + sx;
+        dst_pr = v->prio + y * sw + sx;
 
         if (!flipx && dst_w == 16) {
             for (dx = dx0; dx < dx1; dx++) {
@@ -847,7 +846,7 @@ static void draw_sprite_chunk(sci_video_t *v, uint32_t code, int color_base,
     }
 }
 
-static void draw_sci_sprites(sci_video_t *v, int y_offs) {
+static void draw_sci_sprites(sci_video_t *v, int y_offs, int sw, int x_pad) {
     /* Exact equivalent of MAME primasks {0xf0, 0xfc} for prio values 0..7:
      *   (1 << p) & 0xf0 == 0  <=>  p < 4
      *   (1 << p) & 0xfc == 0  <=>  p < 2 */
@@ -883,6 +882,7 @@ static void draw_sci_sprites(sci_video_t *v, int y_offs) {
         y += y_offs + (64 - zoomy);
         if (x > 0x140) x -= 0x200;
         if (y > 0x140) y -= 0x200;
+        x += x_pad;
 
         v->sprites_drawn++;
         for (chunk = 0; chunk < 32; chunk++) {
@@ -899,7 +899,7 @@ static void draw_sci_sprites(sci_video_t *v, int y_offs) {
                 v->bad_sprite_chunks++;
                 continue;
             }
-            draw_sprite_chunk(v, code, color, flipx, flipy, curx, cury, zx, zy, pri_lims[prio]);
+            draw_sprite_chunk(v, code, color, flipx, flipy, curx, cury, zx, zy, pri_lims[prio], sw);
         }
     }
 }
@@ -907,28 +907,30 @@ static void draw_sci_sprites(sci_video_t *v, int y_offs) {
 void sci_video_render(sci_video_t *v) {
     int l0 = v->bottomlayer ? 1 : 0;
     int l1 = l0 ^ 1;
+    int sw = v->widescreen ? SCI_WIDE_W : SCI_SCREEN_W;
+    int x_pad = (sw - SCI_SCREEN_W) / 2;
 
-    memset(v->prio + SCI_VIS_MIN_Y * SCI_SCREEN_W, 0, SCI_VIS_H * SCI_SCREEN_W);
-    memset(v->fb_idx + SCI_VIS_MIN_Y * SCI_SCREEN_W, 0, SCI_VIS_H * SCI_SCREEN_W * sizeof(uint16_t));
+    memset(v->prio + SCI_VIS_MIN_Y * sw, 0, SCI_VIS_H * sw);
+    memset(v->fb_idx + SCI_VIS_MIN_Y * sw, 0, SCI_VIS_H * sw * sizeof(uint16_t));
 
     if (!(v->layer_disable & (1 << l0)))
-        draw_scn_bg_layer(v, l0, 1, 0);
+        draw_scn_bg_layer(v, l0, 1, 0, sw, x_pad);
     if (!(v->layer_disable & (1 << l1)))
-        draw_scn_bg_layer(v, l1, 0, 1);
+        draw_scn_bg_layer(v, l1, 0, 1, sw, x_pad);
 
-    draw_tc0150rod(v, -1, 0xc0, 0, 0, 1, 2);
+    draw_tc0150rod(v, -1, 0xc0, 0, 0, 1, 2, sw, x_pad);
 
     if (!(v->layer_disable & 0x04))
-        draw_scn_tx_layer(v, 4);
+        draw_scn_tx_layer(v, 4, sw, x_pad);
 
-    draw_sci_sprites(v, 6);
+    draw_sci_sprites(v, 6, sw, x_pad);
 
-    /* Convert visible indexed16 (320x240) to host-endian ARGB32 (0xFFRRGGBB) */
+    /* Convert visible indexed16 (sw x 240) to host-endian ARGB32 (0xFFRRGGBB) */
     {
-        const uint16_t *src = v->fb_idx + SCI_VIS_MIN_Y * SCI_SCREEN_W;
+        const uint16_t *src = v->fb_idx + SCI_VIS_MIN_Y * sw;
         const uint32_t *pal = v->pal_argb;
         uint32_t *dst = v->fb_argb;
-        int n = SCI_VIS_H * SCI_SCREEN_W;
+        int n = SCI_VIS_H * sw;
         int i;
         for (i = 0; i < n; i += 4) {
             dst[i + 0] = pal[src[i + 0]];

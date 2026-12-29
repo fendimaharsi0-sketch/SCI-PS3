@@ -9,6 +9,9 @@ extern "C" {
 #endif
 
 #define SCI_SCREEN_W      320
+#define SCI_WIDE_W        426  /* True 16:9 POV (320 + 2*53, aspect 1.775) */
+#define SCI_MAX_W         432  /* 16px / 64-byte aligned stride (432*4=1728) */
+#define SCI_WIDE_PAD      ((SCI_WIDE_W - SCI_SCREEN_W) / 2)
 #define SCI_SCREEN_H      256
 #define SCI_VIS_MIN_Y     16   /* 2*8 */
 #define SCI_VIS_MAX_Y     255  /* 32*8-1 */
@@ -40,12 +43,13 @@ typedef struct {
     uint16_t  spr_ram[SCI_SPRRAM_BYTES / 2];
     uint8_t   sci_spriteframe;
 
-    /* Intermediate indexed16 + priority buffers matching MAME */
-    uint16_t  fb_idx[SCI_SCREEN_W * SCI_SCREEN_H];
-    uint8_t   prio[SCI_SCREEN_W * SCI_SCREEN_H];
+    /* Intermediate indexed16 + priority buffers (stride = 320 or 426) */
+    uint16_t  fb_idx[SCI_MAX_W * SCI_SCREEN_H];
+    uint8_t   prio[SCI_MAX_W * SCI_SCREEN_H];
 
-    /* Final ARGB32 visible framebuffer (320x240) */
-    uint32_t  fb_argb[SCI_SCREEN_W * SCI_VIS_H];
+    /* Final ARGB32 visible framebuffer (320x240 or 426x240 packed) */
+    uint32_t  fb_argb[SCI_MAX_W * SCI_VIS_H];
+    uint8_t   widescreen;
 
     /* Stats for diagnostics */
     uint32_t  sprites_drawn;
@@ -86,7 +90,10 @@ void     sci_spr_w(sci_video_t *v, uint32_t word_off, uint16_t data, uint16_t ma
 uint16_t sci_spriteframe_r(sci_video_t *v);
 void     sci_spriteframe_w(sci_video_t *v, uint16_t data);
 
-/* Render full frame into v->fb_argb (320x240) */
+/* Render full frame into v->fb_argb (320x240 or 426x240 when widescreen=1) */
+static inline int sci_video_width(const sci_video_t *v) {
+    return v->widescreen ? SCI_WIDE_W : SCI_SCREEN_W;
+}
 void sci_video_render(sci_video_t *v);
 
 #ifdef __cplusplus

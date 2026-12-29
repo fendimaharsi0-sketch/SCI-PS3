@@ -89,6 +89,18 @@ static const char *filter_short_names[FILTER_COUNT] = {
     "RSX-NN", "RSX-BL", "SCAN-L", "CRT-FL", "CRT-CL"
 };
 
+enum {
+    ASPECT_4_3 = 0,
+    ASPECT_16_9,
+    ASPECT_COUNT
+};
+
+static const char *aspect_names[ASPECT_COUNT] = {
+    "4:3", "16:9 WIDE"
+};
+
+static int g_aspect_mode = ASPECT_4_3;
+
 /* Quick Menu state (Select + Start) */
 #define STATE_SLOTS 5
 #define DIPSW_PATH  TITLE_ID_DIR "/dipsw.bin"
@@ -133,7 +145,7 @@ static sys_ppu_thread_t g_aud_thread;
 /* Overlay & runtime state */
 static int g_overlay_mode = 0; /* 0=off, 1=perf, 2=log */
 static int g_filter_mode = FILTER_NEAREST;
-static uint32_t g_frame_fb[SCI_SCREEN_W * SCI_VIS_H];
+static uint32_t g_frame_fb[SCI_MAX_W * SCI_VIS_H];
 static char g_rom_path_tried[512];
 static int g_rom_ok = 0;
 static sci_roms_t g_roms;
@@ -481,10 +493,10 @@ static int init_rsx(void) {
     if (!g_depth_buf) return -8;
     rsxAddressToOffset(g_depth_buf, &g_depth_off);
 
-    /* Allocate 320x240 linear texture in RSX VRAM (fast TransferScale path) */
-    g_tex_mem = (u32 *)rsxMemalign(128, SCI_SCREEN_W * SCI_VIS_H * 4);
+    /* Allocate up to 432x240 linear texture in RSX VRAM (4:3 320x240 or true 16:9 426x240) */
+    g_tex_mem = (u32 *)rsxMemalign(128, SCI_MAX_W * SCI_VIS_H * 4);
     if (!g_tex_mem) return -6;
-    memset(g_tex_mem, 0, SCI_SCREEN_W * SCI_VIS_H * 4);
+    memset(g_tex_mem, 0, SCI_MAX_W * SCI_VIS_H * 4);
     rsxAddressToOffset(g_tex_mem, &g_tex_off);
 
     /* Load outrunners-ps3 CRT shaders (POST=1 curve, POST=2 flat, POST=3 scanline) */
@@ -544,7 +556,7 @@ static int init_rsx(void) {
     return 0;
 }
 
-static void rsx_present_crt(const u32 *fb_320x240, int fp_idx, u32 out_w, u32 out_h, s32 out_x, s32 out_y) {
+static void rsx_present_crt(const u32 *fb, int src_w, int fp_idx, u32 out_w, u32 out_h, s32 out_x, s32 out_y) {
     int slot = g_cur_buf & 1;
     u32 *tex = g_crt_tex[slot];
     float *q = g_crt_vbuf + slot * CRT_QUAD_FLOATS;
@@ -558,7 +570,7 @@ static void rsx_present_crt(const u32 *fb_320x240, int fp_idx, u32 out_w, u32 ou
     float X1 = (float)(out_x + (s32)out_w) / scr_w * 2.0f - 1.0f;
     float Y1 = 1.0f - (float)(out_y + (s32)out_h) / scr_h * 2.0f;
     int y, k;
-    float u1 = (float)SCI_SCREEN_W / (float)CRT_TEX_W;
+    float u1 = (float)src_w / (float)CRT_TEX_W;
     float v1 = (float)SCI_VIS_H / (float)CRT_TEX_H;
     float v[4][10] = {
         { X0, Y0, 0.0f, 0.0f, 0.0f, 0.0f, (float)CRT_TEX_W, (float)CRT_TEX_H, u1, v1 },
@@ -568,7 +580,7 @@ static void rsx_present_crt(const u32 *fb_320x240, int fp_idx, u32 out_w, u32 ou
     };
 
     for (y = 0; y < SCI_VIS_H; y++) {
-        memcpy(tex + y * CRT_TEX_W, fb_320x240 + y * SCI_SCREEN_W, SCI_SCREEN_W * sizeof(u32));
+        memcpy(tex + y * CRT_TEX_W, fb + y * src_w, (size_t)src_w * sizeof(u32));
     }
 
     rsx_fifo_ensure_space(4096);
@@ -607,12 +619,22 @@ static void rsx_present_crt(const u32 *fb_320x240, int fp_idx, u32 out_w, u32 ou
     rsxDrawVertexArray(g_ctx, GCM_TYPE_TRIANGLE_STRIP, 0, 4);
 }
 
-static void rsx_present_frame(const u32 *fb_320x240) {
+static void rsx_present_frame(const u32 *fb, int src_w) {
     u32 out_w, out_h;
     s32 out_x, out_y;
-    static int logged_rect = 0;
+    static u32 last_out_w = 0, last_out_h = 0, last_src_w = 0;
 
-    if (g_disp_aspect == VIDEO_ASPECT_4_3) {
+    if (g_aspect_mode == ASPECT_16_9) {
+        if (g_disp_aspect == VIDEO_ASPECT_4_3) {
+            /* 16:9 letterboxed inside real 4:3 TV/CRT */
+            out_w = g_disp_w;
+            out_h = (g_disp_h * 3) / 4;
+        } else {
+            /* Full 16:9 widescreen fill (720p, 1080p, anamorphic 480/576) */
+            out_w = g_disp_w;
+            out_h = g_disp_h;
+        }
+    } else if (g_disp_aspect == VIDEO_ASPECT_4_3) {
         /* Real 4:3 TV/CRT (incl. 720x480 / 720x576 non-square pixels): fill screen */
         out_w = g_disp_w;
         out_h = g_disp_h;
@@ -632,12 +654,14 @@ static void rsx_present_frame(const u32 *fb_320x240) {
     out_x = (s32)((g_disp_w - out_w) / 2);
     out_y = (s32)((g_disp_h - out_h) / 2);
 
-    if (!logged_rect) {
-        LOG_INFO(SCI_SUB_RENDERER, "Blit rect: %ux%u -> %ux%u @ (%d,%d) on %ux%u filter=%s",
-                 SCI_SCREEN_W, SCI_VIS_H, (unsigned)out_w, (unsigned)out_h,
+    if (out_w != last_out_w || out_h != last_out_h || (u32)src_w != last_src_w) {
+        LOG_INFO(SCI_SUB_RENDERER, "Blit rect: %ux%u -> %ux%u @ (%d,%d) on %ux%u aspect=%s filter=%s",
+                 (unsigned)src_w, SCI_VIS_H, (unsigned)out_w, (unsigned)out_h,
                  (int)out_x, (int)out_y, (unsigned)g_disp_w, (unsigned)g_disp_h,
-                 filter_names[g_filter_mode]);
-        logged_rect = 1;
+                 aspect_names[g_aspect_mode], filter_names[g_filter_mode]);
+        last_out_w = out_w;
+        last_out_h = out_h;
+        last_src_w = (u32)src_w;
     }
 
     if (g_flip_ok && g_flip_in_flight) {
@@ -651,13 +675,31 @@ static void rsx_present_frame(const u32 *fb_320x240) {
         int fp_idx = (g_filter_mode == FILTER_CRT_CURVE) ? 0
                    : (g_filter_mode == FILTER_CRT_FLAT)  ? 1
                    : 2;
-        rsx_present_crt(fb_320x240, fp_idx, out_w, out_h, out_x, out_y);
+        rsx_present_crt(fb, src_w, fp_idx, out_w, out_h, out_x, out_y);
     } else {
         /* Hardware RSX 2D scaled blit (NEAREST / LINEAR) */
         gcmTransferScale ts;
         gcmTransferSurface dst;
+        int slot = g_cur_buf & 1;
+        u32 src_pitch;
 
-        memcpy(g_tex_mem, fb_320x240, SCI_SCREEN_W * SCI_VIS_H * 4);
+        if (!(g_crt_cleared & (1 << slot))) {
+            set_render_target(slot);
+            rsxSetClearColor(g_ctx, 0xFF000000U);
+            rsxClearSurface(g_ctx, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A);
+            g_crt_cleared |= (1 << slot);
+        }
+
+        if (src_w == SCI_SCREEN_W) {
+            src_pitch = SCI_SCREEN_W * 4;
+            memcpy(g_tex_mem, fb, SCI_SCREEN_W * SCI_VIS_H * 4);
+        } else {
+            int y;
+            src_pitch = SCI_MAX_W * 4; /* 1728 bytes (64-byte aligned) */
+            for (y = 0; y < SCI_VIS_H; y++) {
+                memcpy(g_tex_mem + y * SCI_MAX_W, fb + y * src_w, (size_t)src_w * 4);
+            }
+        }
         __sync_synchronize();
 
         memset(&ts, 0, sizeof(ts));
@@ -672,11 +714,11 @@ static void rsx_present_frame(const u32 *fb_320x240) {
         ts.outY       = (s16)out_y;
         ts.outW       = (u16)out_w;
         ts.outH       = (u16)out_h;
-        ts.ratioX     = rsxGetFixedSint32((f32)SCI_SCREEN_W / (f32)out_w);
+        ts.ratioX     = rsxGetFixedSint32((f32)src_w / (f32)out_w);
         ts.ratioY     = rsxGetFixedSint32((f32)SCI_VIS_H / (f32)out_h);
-        ts.inW        = SCI_SCREEN_W;
+        ts.inW        = (u16)src_w;
         ts.inH        = SCI_VIS_H;
-        ts.pitch      = SCI_SCREEN_W * 4;
+        ts.pitch      = (u16)src_pitch;
         ts.origin     = GCM_TRANSFER_ORIGIN_CORNER;
         ts.interp     = (g_filter_mode == FILTER_BILINEAR)
                       ? GCM_TRANSFER_INTERPOLATOR_LINEAR
@@ -821,23 +863,24 @@ static void dip_step(int item, int dir) {
     save_dipsw();
 }
 
-static void render_quick_menu(u32 *fb) {
+static void render_quick_menu(u32 *fb, int sw) {
     char line[48];
     int i;
 
     if (g_menu_page == 0) {
-        const int bx = 22, by = 36, bw = 276, bh = 168;
-        sci_overlay_draw_rect(fb, SCI_SCREEN_W, SCI_VIS_H, bx - 2, by - 2, bw + 4, bh + 4, 0xFF66CCFFU, 0);
-        sci_overlay_draw_rect(fb, SCI_SCREEN_W, SCI_VIS_H, bx, by, bw, bh, 0xFF0A1020U, 1);
-        sci_overlay_draw_rect(fb, SCI_SCREEN_W, SCI_VIS_H, bx, by, bw, 18, 0xFF163258U, 0);
-        sci_overlay_draw_text(fb, SCI_SCREEN_W, SCI_VIS_H, bx + 98, by + 5, "QUICK MENU", 0xFFFFEE66U, 0, 0);
+        const int bw = 276, bh = 184;
+        const int bx = (sw - bw) / 2, by = 28;
+        sci_overlay_draw_rect(fb, sw, SCI_VIS_H, bx - 2, by - 2, bw + 4, bh + 4, 0xFF66CCFFU, 0);
+        sci_overlay_draw_rect(fb, sw, SCI_VIS_H, bx, by, bw, bh, 0xFF0A1020U, 1);
+        sci_overlay_draw_rect(fb, sw, SCI_VIS_H, bx, by, bw, 18, 0xFF163258U, 0);
+        sci_overlay_draw_text(fb, sw, SCI_VIS_H, bx + 98, by + 5, "QUICK MENU", 0xFFFFEE66U, 0, 0);
 
-        for (i = 0; i < 6; i++) {
-            int iy = by + 26 + i * 18;
+        for (i = 0; i < 7; i++) {
+            int iy = by + 25 + i * 17;
             int sel = (g_menu_cursor == i);
             u32 col = sel ? 0xFFFFFFFFU : 0xFFAAC0D8U;
             if (sel) {
-                sci_overlay_draw_rect(fb, SCI_SCREEN_W, SCI_VIS_H, bx + 8, iy - 2, bw - 16, 13, 0xFF28558AU, 0);
+                sci_overlay_draw_rect(fb, sw, SCI_VIS_H, bx + 8, iy - 2, bw - 16, 13, 0xFF28558AU, 0);
             }
             if (i == 0) {
                 snprintf(line, sizeof(line), "%c 1. LOAD STATE   <S%d:%s>",
@@ -849,39 +892,43 @@ static void render_quick_menu(u32 *fb) {
                 snprintf(line, sizeof(line), "%c 3. VIDEO FILTER <%-9s>",
                          sel ? '>' : ' ', filter_names[g_filter_mode]);
             } else if (i == 3) {
-                snprintf(line, sizeof(line), "%c 4. DIP SWITCHES  >", sel ? '>' : ' ');
+                snprintf(line, sizeof(line), "%c 4. ASPECT RATIO <%-9s>",
+                         sel ? '>' : ' ', aspect_names[g_aspect_mode]);
             } else if (i == 4) {
-                snprintf(line, sizeof(line), "%c 5. RESTART GAME", sel ? '>' : ' ');
+                snprintf(line, sizeof(line), "%c 5. DIP SWITCHES  >", sel ? '>' : ' ');
+            } else if (i == 5) {
+                snprintf(line, sizeof(line), "%c 6. RESTART GAME", sel ? '>' : ' ');
             } else {
-                snprintf(line, sizeof(line), "%c 6. EXIT GAME", sel ? '>' : ' ');
+                snprintf(line, sizeof(line), "%c 7. EXIT GAME", sel ? '>' : ' ');
             }
-            sci_overlay_draw_text(fb, SCI_SCREEN_W, SCI_VIS_H, bx + 14, iy + 1, line, col, 0, 0);
+            sci_overlay_draw_text(fb, sw, SCI_VIS_H, bx + 14, iy + 1, line, col, 0, 0);
         }
 
         if (g_menu_msg_timer > 0) {
             g_menu_msg_timer--;
-            sci_overlay_draw_rect(fb, SCI_SCREEN_W, SCI_VIS_H, bx + 12, by + bh - 32, bw - 24, 13, 0xFF142818U, 0);
-            sci_overlay_draw_text(fb, SCI_SCREEN_W, SCI_VIS_H, bx + 20, by + bh - 29, g_menu_msg, 0xFF88FF88U, 0, 0);
+            sci_overlay_draw_rect(fb, sw, SCI_VIS_H, bx + 12, by + bh - 32, bw - 24, 13, 0xFF142818U, 0);
+            sci_overlay_draw_text(fb, sw, SCI_VIS_H, bx + 20, by + bh - 29, g_menu_msg, 0xFF88FF88U, 0, 0);
         }
 
-        sci_overlay_draw_text(fb, SCI_SCREEN_W, SCI_VIS_H, bx + 16, by + bh - 13,
+        sci_overlay_draw_text(fb, sw, SCI_VIS_H, bx + 16, by + bh - 13,
                               "U/D:NAV L/R:CHG X:OK O:BACK", 0xFF88AABBU, 0, 0);
     } else {
         static const char *const diff_names[4] = { "HARDEST", "EASY", "HARD", "MEDIUM" };
         static const char *const time_names[4] = { "55 SEC", "65 SEC", "70 SEC", "60 SEC" };
-        const int bx = 18, by = 16, bw = 284, bh = 208;
-        sci_overlay_draw_rect(fb, SCI_SCREEN_W, SCI_VIS_H, bx - 2, by - 2, bw + 4, bh + 4, 0xFFFFCC55U, 0);
-        sci_overlay_draw_rect(fb, SCI_SCREEN_W, SCI_VIS_H, bx, by, bw, bh, 0xFF0A1020U, 1);
-        sci_overlay_draw_rect(fb, SCI_SCREEN_W, SCI_VIS_H, bx, by, bw, 18, 0xFF4A3410U, 0);
+        const int bw = 284, bh = 208;
+        const int bx = (sw - bw) / 2, by = 16;
+        sci_overlay_draw_rect(fb, sw, SCI_VIS_H, bx - 2, by - 2, bw + 4, bh + 4, 0xFFFFCC55U, 0);
+        sci_overlay_draw_rect(fb, sw, SCI_VIS_H, bx, by, bw, bh, 0xFF0A1020U, 1);
+        sci_overlay_draw_rect(fb, sw, SCI_VIS_H, bx, by, bw, 18, 0xFF4A3410U, 0);
         snprintf(line, sizeof(line), "DIP SWITCHES (%02X/%02X)", g_dswa, g_dswb);
-        sci_overlay_draw_text(fb, SCI_SCREEN_W, SCI_VIS_H, bx + 56, by + 5, line, 0xFFFFEE66U, 0, 0);
+        sci_overlay_draw_text(fb, sw, SCI_VIS_H, bx + 56, by + 5, line, 0xFFFFEE66U, 0, 0);
 
         for (i = 0; i < 11; i++) {
             int iy = by + 23 + i * 14;
             int sel = (g_dip_cursor == i);
             u32 col = sel ? 0xFFFFFFFFU : 0xFFAAC0D8U;
             if (sel) {
-                sci_overlay_draw_rect(fb, SCI_SCREEN_W, SCI_VIS_H, bx + 8, iy - 1, bw - 16, 11, 0xFF6B4C18U, 0);
+                sci_overlay_draw_rect(fb, sw, SCI_VIS_H, bx + 8, iy - 1, bw - 16, 11, 0xFF6B4C18U, 0);
             }
             switch (i) {
                 case 0: snprintf(line, sizeof(line), "%c CABINET      <%-7s>", sel ? '>' : ' ', (g_dswa & 0x01) ? "COCKPIT" : "UPRIGHT"); break;
@@ -896,16 +943,16 @@ static void render_quick_menu(u32 *fb) {
                 case 9: snprintf(line, sizeof(line), "%c RESET DIP DEFAULTS", sel ? '>' : ' '); break;
                 default: snprintf(line, sizeof(line), "%c APPLY & RESTART GAME", sel ? '>' : ' '); break;
             }
-            sci_overlay_draw_text(fb, SCI_SCREEN_W, SCI_VIS_H, bx + 12, iy + 1, line, col, 0, 0);
+            sci_overlay_draw_text(fb, sw, SCI_VIS_H, bx + 12, iy + 1, line, col, 0, 0);
         }
 
         if (g_menu_msg_timer > 0) {
             g_menu_msg_timer--;
-            sci_overlay_draw_rect(fb, SCI_SCREEN_W, SCI_VIS_H, bx + 12, by + bh - 28, bw - 24, 12, 0xFF142818U, 0);
-            sci_overlay_draw_text(fb, SCI_SCREEN_W, SCI_VIS_H, bx + 20, by + bh - 26, g_menu_msg, 0xFF88FF88U, 0, 0);
+            sci_overlay_draw_rect(fb, sw, SCI_VIS_H, bx + 12, by + bh - 28, bw - 24, 12, 0xFF142818U, 0);
+            sci_overlay_draw_text(fb, sw, SCI_VIS_H, bx + 20, by + bh - 26, g_menu_msg, 0xFF88FF88U, 0, 0);
         }
 
-        sci_overlay_draw_text(fb, SCI_SCREEN_W, SCI_VIS_H, bx + 14, by + bh - 12,
+        sci_overlay_draw_text(fb, sw, SCI_VIS_H, bx + 14, by + bh - 12,
                               "U/D:NAV L/R:SET X:OK O:BACK", 0xFFCCBB88U, 0, 0);
     }
 }
@@ -998,8 +1045,8 @@ int main(int argc, char **argv) {
                 }
 
                 if (g_menu_open && g_menu_page == 0) {
-                    if (pad_last.BTN_UP && !prev_up)    g_menu_cursor = (g_menu_cursor + 5) % 6;
-                    if (pad_last.BTN_DOWN && !prev_dn)  g_menu_cursor = (g_menu_cursor + 1) % 6;
+                    if (pad_last.BTN_UP && !prev_up)    g_menu_cursor = (g_menu_cursor + 6) % 7;
+                    if (pad_last.BTN_DOWN && !prev_dn)  g_menu_cursor = (g_menu_cursor + 1) % 7;
                     if (pad_last.BTN_LEFT && !prev_lt) {
                         if (g_menu_cursor == 0 || g_menu_cursor == 1) {
                             g_menu_slot = (g_menu_slot + STATE_SLOTS - 1) % STATE_SLOTS;
@@ -1008,6 +1055,10 @@ int main(int argc, char **argv) {
                             g_filter_mode = (g_filter_mode + max_modes - 1) % max_modes;
                             if (g_filter_mode >= FILTER_SCANLINE) g_crt_cleared = 0;
                             LOG_INFO(SCI_SUB_RENDERER, "Filter -> %s", filter_names[g_filter_mode]);
+                        } else if (g_menu_cursor == 3) {
+                            g_aspect_mode = (g_aspect_mode + ASPECT_COUNT - 1) % ASPECT_COUNT;
+                            g_crt_cleared = 0;
+                            LOG_INFO(SCI_SUB_RENDERER, "Aspect -> %s", aspect_names[g_aspect_mode]);
                         }
                     }
                     if (pad_last.BTN_RIGHT && !prev_rt) {
@@ -1018,6 +1069,10 @@ int main(int argc, char **argv) {
                             g_filter_mode = (g_filter_mode + 1) % max_modes;
                             if (g_filter_mode >= FILTER_SCANLINE) g_crt_cleared = 0;
                             LOG_INFO(SCI_SUB_RENDERER, "Filter -> %s", filter_names[g_filter_mode]);
+                        } else if (g_menu_cursor == 3) {
+                            g_aspect_mode = (g_aspect_mode + 1) % ASPECT_COUNT;
+                            g_crt_cleared = 0;
+                            LOG_INFO(SCI_SUB_RENDERER, "Aspect -> %s", aspect_names[g_aspect_mode]);
                         }
                     }
                     if (pad_last.BTN_CROSS && !prev_x) {
@@ -1053,9 +1108,15 @@ int main(int argc, char **argv) {
                             menu_set_msg(msg);
                             LOG_INFO(SCI_SUB_RENDERER, "Filter -> %s", filter_names[g_filter_mode]);
                         } else if (g_menu_cursor == 3) {
+                            g_aspect_mode = (g_aspect_mode + 1) % ASPECT_COUNT;
+                            g_crt_cleared = 0;
+                            snprintf(msg, sizeof(msg), "ASPECT: %s", aspect_names[g_aspect_mode]);
+                            menu_set_msg(msg);
+                            LOG_INFO(SCI_SUB_RENDERER, "Aspect -> %s", aspect_names[g_aspect_mode]);
+                        } else if (g_menu_cursor == 4) {
                             g_menu_page = 1;
                             g_menu_msg_timer = 0;
-                        } else if (g_menu_cursor == 4) {
+                        } else if (g_menu_cursor == 5) {
                             if (g_rom_ok) {
                                 LOG_INFO(SCI_SUB_CPU_A, "Restart triggered from Quick Menu");
                                 sci_machine_reset();
@@ -1063,7 +1124,7 @@ int main(int argc, char **argv) {
                             }
                             g_menu_open = 0;
                             g_menu_close_wait = 1;
-                        } else if (g_menu_cursor == 5) {
+                        } else if (g_menu_cursor == 6) {
                             LOG_INFO(SCI_SUB_LOG, "Exit requested from Quick Menu");
                             g_running = 0;
                         }
@@ -1175,6 +1236,7 @@ int main(int argc, char **argv) {
         {
             u64 t0, t1, t2, t3;
             const u32 *present_fb;
+            int present_w = (g_aspect_mode == ASPECT_16_9) ? SCI_WIDE_W : SCI_SCREEN_W;
             t0 = get_time_us();
             if (g_rom_ok && !g_menu_open) {
                 sci_video_t *v;
@@ -1183,27 +1245,36 @@ int main(int argc, char **argv) {
                 t1 = get_time_us();
                 if (g_aud_ok) audio_push(aud_buf, SCI_FRAME_SAMPLES);
                 v = (sci_video_t *)sci_machine_get_video();
+                v->widescreen = (uint8_t)(g_aspect_mode == ASPECT_16_9);
+                present_w = sci_video_width(v);
                 sci_video_render(v);
                 sci_sub_set_state(SCI_SUB_VIDEO, SCI_STATE_RUNNING, "active");
                 t2 = get_time_us();
                 if (g_overlay_mode > 0) {
-                    memcpy(g_frame_fb, v->fb_argb, sizeof(g_frame_fb));
+                    memcpy(g_frame_fb, v->fb_argb, (size_t)present_w * SCI_VIS_H * sizeof(u32));
                     present_fb = g_frame_fb;
                 } else {
                     present_fb = (const u32 *)v->fb_argb;
                 }
             } else if (g_rom_ok && g_menu_open) {
-                const sci_video_t *v = sci_machine_get_video();
+                sci_video_t *v = (sci_video_t *)sci_machine_get_video();
+                uint8_t want_wide = (uint8_t)(g_aspect_mode == ASPECT_16_9);
                 t1 = t0;
                 t2 = t0;
-                memcpy(g_frame_fb, v->fb_argb, sizeof(g_frame_fb));
-                render_quick_menu(g_frame_fb);
+                if (v->widescreen != want_wide) {
+                    v->widescreen = want_wide;
+                    sci_video_render(v);
+                }
+                present_w = sci_video_width(v);
+                memcpy(g_frame_fb, v->fb_argb, (size_t)present_w * SCI_VIS_H * sizeof(u32));
+                render_quick_menu(g_frame_fb, present_w);
                 present_fb = g_frame_fb;
             } else {
                 t1 = t0;
                 t2 = t0;
+                present_w = SCI_SCREEN_W;
                 render_missing_rom_screen(g_frame_fb);
-                if (g_menu_open) render_quick_menu(g_frame_fb);
+                if (g_menu_open) render_quick_menu(g_frame_fb, present_w);
                 present_fb = g_frame_fb;
             }
 
@@ -1232,10 +1303,10 @@ int main(int argc, char **argv) {
                 d.renderer_name = filter_short_names[g_filter_mode];
                 d.resolution_str = g_res_str;
                 d.rom_name = g_rom_ok ? g_roms.set_name : "MISSING";
-                sci_overlay_render(g_frame_fb, SCI_SCREEN_W, SCI_VIS_H, &d, g_overlay_mode - 1);
+                sci_overlay_render(g_frame_fb, present_w, SCI_VIS_H, &d, g_overlay_mode - 1);
             }
 
-            rsx_present_frame(present_fb);
+            rsx_present_frame(present_fb, present_w);
             t3 = get_time_us();
 
             {
