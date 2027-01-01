@@ -477,6 +477,55 @@ static void draw_scn_bg_layer(sci_video_t *v, int is_fg, int opaque, uint8_t pri
             }
         }
     }
+
+    /* Widescreen bounded-BG edge fill (adapted from samsho4-ps3 BACKSCRN mirror method):
+     * When a 40-column static/cutscene/intro BG leaves the 16:9 margins empty (code == 0,
+     * e.g. S.C.I. attract street scene), mirror ONLY empty margin tiles horizontally from
+     * the adjacent authentic BG edge BEFORE ROD/TX/SPR draw — never clones sprites or HUD,
+     * and never runs on full-width scrolling gameplay backgrounds (ST-1..ST-5). */
+    if (x_pad > 0 && !is_fg && !dbl) {
+        int empty_margin_cols = 0;
+        int col, r;
+        for (col = 0; col < 24; col++) {
+            int c = 40 + col;
+            int any = 0;
+            for (r = 2; r < 32; r++) {
+                if (tmap[(r * w_tiles + c) * 2 + 1] != 0) {
+                    any = 1;
+                    break;
+                }
+            }
+            if (!any) empty_margin_cols++;
+        }
+        if (empty_margin_cols >= 20) {
+            for (y = SCI_VIS_MIN_Y; y <= SCI_VIS_MAX_Y; y++) {
+                uint16_t *dst_fb = v->fb_idx + y * sw;
+                uint8_t  *dst_pr = v->prio + y * sw;
+                int rx_l = x_pad;
+                int rx_r = x_pad + SCI_SCREEN_W - 1;
+                int sx_l = (base_sx - (int16_t)row_scroll[(y - dy) & 0xff] - dx - x_pad) & w_mask;
+                int sy0  = flip ? (256 - base_sy + dy - y) : (base_sy - dy + y);
+                const uint16_t *tmap_row = tmap + (((sy0 & h_mask) >> 3) * w_tiles) * 2;
+                int x;
+                for (x = 0; x < x_pad; x++) {
+                    int tcol = ((sx_l + x) & w_mask) >> 3;
+                    if (tmap_row[tcol * 2 + 1] == 0) {
+                        int src_x = rx_l + (x_pad - 1 - x);
+                        dst_fb[x] = dst_fb[src_x];
+                        if (prio_bit) dst_pr[x] |= prio_bit;
+                    }
+                }
+                for (x = x_pad + SCI_SCREEN_W; x < sw; x++) {
+                    int tcol = ((sx_l + x) & w_mask) >> 3;
+                    if (tmap_row[tcol * 2 + 1] == 0) {
+                        int src_x = rx_r - (x - (x_pad + SCI_SCREEN_W));
+                        dst_fb[x] = dst_fb[src_x];
+                        if (prio_bit) dst_pr[x] |= prio_bit;
+                    }
+                }
+            }
+        }
+    }
 }
 
 static void draw_scn_tx_layer(sci_video_t *v, uint8_t prio_bit, int sw, int x_pad) {
@@ -882,6 +931,30 @@ static void draw_sci_sprites(sci_video_t *v, int y_offs, int sw, int x_pad) {
         y += y_offs + (64 - zoomy);
         if (x > 0x140) x -= 0x200;
         if (y > 0x140) y -= 0x200;
+        /* In 16:9 WIDE, attract/intro/capture scenes park offscreen left-side 64x64 chunks
+         * of the player car at x=-128 (0x180) because x < -64 was hidden in 4:3. When the
+         * immediate sibling (offs+4) is on the same row/color/zoom with flipx=0 straddling
+         * the left 4:3 edge ([-32..16]), place the parked chunk seamlessly at sib_x - 64:
+         *   - flipx=1 + identical tilenum: symmetric mirror half (intro scene)
+         *   - flipx=0: adjacent column of a multi-column sprite strip (post-capture scene) */
+        if (x_pad > 0 && x == -128 && zoomx == 64 && zoomy == 64 &&
+            (offs + 4) < (start_offs + 0x800)) {
+            uint16_t s0 = v->spr_ram[offs + 4];
+            uint16_t s1 = v->spr_ram[offs + 5];
+            uint16_t s2 = v->spr_ram[offs + 6];
+            uint16_t s3 = v->spr_ram[offs + 7];
+            int sx_sib = s2 & 0x1ff;
+            if (sx_sib > 0x140) sx_sib -= 0x200;
+            if (s0 == d0 &&
+                ((s1 & 0x7f80) >> 7) == (color >> 4) &&
+                (s1 & 0x3f) == (d1 & 0x3f) &&
+                ((s2 & 0x4000) == 0) &&
+                sx_sib >= -32 && sx_sib <= 16) {
+                if (!flipx || (s3 & 0x1fff) == tilenum) {
+                    x = sx_sib - 64;
+                }
+            }
+        }
         x += x_pad;
 
         v->sprites_drawn++;
